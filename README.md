@@ -122,3 +122,7 @@ The generated `.tar.gz` contains:
 - `manifest/`
   - `inputs.json`: Log of what was collected and from where.
   - `sha256sum.txt`: SHA256 hashes of all files in the bundle.
+
+---
+
+Built by [Orygn](https://orygn.tech), custom software and security tooling for small businesses and growing teams.

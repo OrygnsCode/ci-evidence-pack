@@ -14,7 +14,7 @@ Useful for teams that need auditable proof of what shipped (SOC 2 / ISO / regula
 ## Installation
 
 ```bash
-pip install ci-evidence-pack
+pip install "git+https://github.com/OrygnsCode/ci-evidence-pack"
 ```
 *(Or install from source)*
 

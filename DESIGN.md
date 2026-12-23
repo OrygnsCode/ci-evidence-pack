@@ -31,7 +31,14 @@ A tool to generate deterministic, read-only evidence bundles for compliance/audi
   - Set `mtime` to `SOURCE_DATE_EPOCH` (or 0).
   - Sort file paths lexicographically before adding.
   - **Gzip**: Use `GzipFile` explicitly with `mtime=0` to ensure the gzip header is deterministic.
+  - File modes are reduced to 0755 or 0644, so the builder's umask doesn't show.
 - **JSON**: Always `sort_keys=True`, `indent=2`.
+- **SBOM**: With `SOURCE_DATE_EPOCH` set, the random serial number is dropped, the timestamp becomes that date, and random component ids are numbered.
+- **Paths**: Always forward slashes, in the manifest and in the archive.
+
+### 5. Verification
+- The archive is hashed straight from the stream and never unpacked, so names that only some systems allow can't change the result.
+- Links, devices, duplicate names and paths that leave the bundle on any system are refused.
 
 ## Project Structure
 ```text

@@ -173,48 +173,16 @@ def test_verify_extra_file(tmp_path):
     assert vres["manifest_verified"] is False
     assert "Unexpected file" in vres["error"]
 
-def test_verify_symlink_fail(tmp_path):
-    """Test that valid tar with symlink is rejected by verify."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "data.txt").write_text("content")
-    
-    out = tmp_path / "out"
-    res = create_bundle(
-        repo_root=repo,
-        output_dir=out,
-        bundle_name="bundle.tar.gz",
-        includes=["data.txt"],
-        exclude_globs=[],
-        sbom_format="none",
-        collect_git=False,
-        collect_pip=False,
-        cosign_sign=False,
-        cosign_identity=None,
-        cosign_issuer=None
-    )
-    bundle = Path(res["bundle_path"])
-    
-    # Extract
-    mod_dir = tmp_path / "mod_sym"
-    mod_dir.mkdir()
-    with tarfile.open(bundle, "r:gz") as tar:
-         safe_extract(tar, mod_dir)
-         
-    # Add symlink
-    (mod_dir / "bad_link").symlink_to("artifacts/data.txt")
-    
-    bad_bundle = out / "bad_sym.tar.gz"
-    import gzip
-    with open(bad_bundle, "wb") as f_out:
-         with gzip.GzipFile(filename="", mode="wb", fileobj=f_out, mtime=0) as f_gzip:
-             with tarfile.open(fileobj=f_gzip, mode="w:") as tar:
-                 # Adding symlink to tar
-                 for p in sorted(mod_dir.rglob("*")):
-                     rel = p.relative_to(mod_dir)
-                     tar.add(p, arcname=str(rel), recursive=False)
-                     
-    # Verify should fail with result dict error (no exit)
+@pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE, tarfile.FIFOTYPE])
+def test_verify_link_or_device_fail(tmp_path, kind):
+    """Anything in the bundle that is not a plain file or folder is refused."""
+    bad_bundle = tmp_path / "bad.tar.gz"
+    with tarfile.open(bad_bundle, "w:gz") as tar:
+        entry = tarfile.TarInfo("artifacts/bad")
+        entry.type = kind
+        entry.linkname = "data.txt"
+        tar.addfile(entry)
+
     vres = verify_bundle(bad_bundle, None, None, None, None)
-    assert vres["error"] is not None
-    assert "Failed to extract bundle" in vres["error"] or "Unsafe symlink" in vres["error"]
+    assert vres["manifest_verified"] is False
+    assert "Unsafe" in vres["error"]

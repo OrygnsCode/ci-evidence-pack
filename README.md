@@ -6,10 +6,10 @@ Useful for teams that need auditable proof of what shipped (SOC 2 / ISO / regula
 
 ## Features
 
-- **Deterministic**: Output bytes depend on included files and captured metadata. If `SOURCE_DATE_EPOCH` and captured env vars are held constant, output is bit for bit identical.
+- **Deterministic**: Set `SOURCE_DATE_EPOCH`, and the same files, environment and tool versions give a bit for bit identical bundle. Without it, the SBOM keeps the time it was made.
 - **Secure**: Supports keyless signing via Sigstore Cosign (OIDC).
 - **Comprehensive**: Bundles Git metadata, SBOM (CycloneDX), dependencies, and user-provided artifacts.
-- **Verifiable**: CLI command to verify manifests and signatures.
+- **Verifiable**: CLI command to verify manifests and signatures. A bundle made on Linux, Windows or macOS verifies on all three.
 
 ## Installation
 
@@ -95,6 +95,8 @@ The tool enforces strict security rules:
 - **Safe Extraction**: Verification fails if the bundle contains absolute paths, path traversal (`..`), symlinks, or hardlinks.
 
 ### Signature Verification
+`verify` checks the signature only when you pass it. If a `.sig` file sits next to the bundle and you don't, it tells you.
+
 To verify Cosign Keyless Signature, you need the `.sig` and `.crt` files:
 ```bash
 ci-evidence-pack verify bundle.tar.gz \

@@ -10,31 +10,31 @@ def test_version_branding():
     assert result.exit_code == 0
     assert "Made by OrygnsCode" in result.stdout
 
-def test_pack_quiet(tmp_path):
-    with runner.isolated_filesystem(temp_dir=tmp_path):
-        os.makedirs("repo")
-        result = runner.invoke(app, ["pack", "--repo", "repo", "--quiet", "--sbom", "none", "--no-collect-git"])
-        assert result.exit_code == 0
-        lines = result.stdout.strip().splitlines()
-        # Should be exactly one line with path
-        assert len(lines) == 1
-        assert lines[0].endswith(".tar.gz")
-        assert "ci-evidence-pack_" in lines[0]
+def test_pack_quiet(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("repo")
+    result = runner.invoke(app, ["pack", "--repo", "repo", "--quiet", "--sbom", "none", "--no-collect-git"])
+    assert result.exit_code == 0
+    lines = result.stdout.strip().splitlines()
+    # Should be exactly one line with path
+    assert len(lines) == 1
+    assert lines[0].endswith(".tar.gz")
+    assert "ci-evidence-pack_" in lines[0]
 
-def test_pack_json(tmp_path):
-    with runner.isolated_filesystem(temp_dir=tmp_path):
-        os.makedirs("repo")
-        result = runner.invoke(app, ["pack", "--repo", "repo", "--json", "--sbom", "none", "--no-collect-git"], catch_exceptions=False)
-        assert result.exit_code == 0
-        try:
-            data = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            print(f"DEBUG STDOUT: {result.stdout!r}")
-            raise
-        assert "bundle_path" in data
-        assert "bundle_sha256" in data
-        assert "file_count" in data
-        assert data["signed"] is False
+def test_pack_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("repo")
+    result = runner.invoke(app, ["pack", "--repo", "repo", "--json", "--sbom", "none", "--no-collect-git"], catch_exceptions=False)
+    assert result.exit_code == 0
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print(f"DEBUG STDOUT: {result.stdout!r}")
+        raise
+    assert "bundle_path" in data
+    assert "bundle_sha256" in data
+    assert "file_count" in data
+    assert data["signed"] is False
 
 def test_verify_quiet(tmp_path):
     repo = tmp_path / "repo"

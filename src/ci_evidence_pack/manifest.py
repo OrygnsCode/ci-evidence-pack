@@ -37,11 +37,12 @@ def generate_manifest(bundle_root: Path) -> None:
         if rel_path.parts[0] == "manifest" and rel_path.name == "sha256sum.txt":
             continue
             
-        hashes[str(rel_path)] = calculate_file_hash(p)
+        # Always forward slashes, so a bundle reads the same on every system.
+        hashes[rel_path.as_posix()] = calculate_file_hash(p)
         
     # Write sha256sum.txt strictly sorted
     manifest_path = manifest_dir / "sha256sum.txt"
-    with open(manifest_path, "w", encoding="utf-8") as f:
+    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
         for path in sorted(hashes.keys()):
             # Format: hash  path
             f.write(f"{hashes[path]}  {path}\n")

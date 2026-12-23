@@ -1,29 +1,31 @@
+import hashlib
 import shutil
 import tarfile
-import tempfile
 import logging
-from pathlib import Path
-from typing import Optional, Dict, Any
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Optional, Dict, Any, Tuple
 from .util import run_command
-from .manifest import calculate_file_hash
+
+
+def check_member(member: tarfile.TarInfo) -> None:
+    """Refuses anything that is not a plain file or folder with a path inside the bundle, on any system."""
+    for kind in (PurePosixPath(member.name), PureWindowsPath(member.name)):
+        if kind.is_absolute() or kind.drive or kind.root:
+            raise Exception(f"Unsafe absolute path: {member.name}")
+        if ".." in kind.parts:
+            raise Exception(f"Unsafe path traversal: {member.name}")
+    if member.issym() or member.islnk():
+        raise Exception(f"Unsafe symlink/hardlink blocked: {member.name}")
+    if not (member.isfile() or member.isdir()):
+        raise Exception(f"Unsafe special file blocked: {member.name}")
+
 
 def safe_extract(tar: tarfile.TarFile, path: Path):
     """
     Extracts tarfile member safely, preventing path traversal.
     """
     for member in tar.getmembers():
-        member_path = Path(member.name)
-        if member_path.is_absolute():
-            raise Exception(f"Unsafe absolute path: {member.name}")
-        if ".." in member_path.parts:
-             raise Exception(f"Unsafe path traversal: {member.name}")
-        
-        # Check for symlinks pointing outside?
-        if member.issym() or member.islnk():
-             # Strict mode: block all symlinks/hardlinks
-             raise Exception(f"Unsafe symlink/hardlink blocked: {member.name}")
-             
-        # Extract
+        check_member(member)
         tar.extract(member, path=path, set_attrs=False) # set_attrs=False avoids permission issues
 
 def verify_cosign(
@@ -57,59 +59,60 @@ def verify_cosign(
         logging.error("Signature verification failed.")
         raise RuntimeError("Signature INVALID.")
 
-def verify_manifest(extracted_dir: Path) -> None:
-    manifest_file = extracted_dir / "manifest" / "sha256sum.txt"
-    if not manifest_file.exists():
-        raise ValueError("Manifest file missing from bundle.")
+MANIFEST = "manifest/sha256sum.txt"
 
-    # 1. Load Expected
-    expected = {}
-    with open(manifest_file, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line: continue
-            parts = line.split("  ", 1)
-            if len(parts) != 2:
-                continue
-            h, p = parts
-            expected[p] = h
 
-    # 2. Check all expected files
-    # Also check for UNEXPECTED files (strict mode)
-    # Walk directory
-    
-    found_paths = set()
-    
-    # We walk relative
-    for p in extracted_dir.rglob("*"):
-        if not p.is_file(): continue
-        if p.name == ".DS_Store": continue
-        
-        rel = p.relative_to(extracted_dir)
-        rel_str = str(rel)
-        
-        # Ignore manifest file itself for hash check
-        if rel_str == str(Path("manifest/sha256sum.txt")):
+def read_bundle(tar: tarfile.TarFile) -> Tuple[Dict[str, str], str]:
+    """
+    Hashes every file straight out of the archive. Nothing is written to disk, so names
+    that one system allows and another does not cannot change the result.
+    """
+    hashes: Dict[str, str] = {}
+    manifest = None
+    for member in tar:
+        check_member(member)
+        if member.isdir():
             continue
-            
-        found_paths.add(rel_str)
-        
-        if rel_str not in expected:
-            # Found file not in manifest
-            raise ValueError(f"Unexpected file in bundle: {rel_str}")
-        
-        # Check hash
-        curr = calculate_file_hash(p)
-        if curr != expected[rel_str]:
-            raise ValueError(f"Hash mismatch for {rel_str}: expected {expected[rel_str]}, got {curr}")
-            
-    # 3. Check for missing
-    for p in expected:
-        if p not in found_paths:
-             raise ValueError(f"Missing file declared in manifest: {p}")
+        name = PurePosixPath(member.name).as_posix()
+        if name in hashes or (name == MANIFEST and manifest is not None):
+            raise Exception(f"The same file is in the bundle twice: {name}")
+        content = tar.extractfile(member)
+        if name == MANIFEST:
+            manifest = content.read().decode("utf-8")
+            continue
+        sha256 = hashlib.sha256()
+        for chunk in iter(lambda: content.read(65536), b""):
+            sha256.update(chunk)
+        hashes[name] = sha256.hexdigest()
+    if manifest is None:
+        raise ValueError("Manifest file missing from bundle.")
+    return hashes, manifest
+
+
+def verify_manifest(found: Dict[str, str], manifest: str) -> bool:
+    expected = {}
+    for line in manifest.split("\n"):
+        digest, separator, path = line.rstrip("\r").partition("  ")
+        if not separator:
+            continue
+        # Earlier versions listed files with backslashes when the bundle was made on Windows.
+        if path not in found and path.replace("\\", "/") in found:
+            path = path.replace("\\", "/")
+        expected[path] = digest
+
+    # Strict: every file has to be on the list, and everything on the list has to be there.
+    for path in sorted(found):
+        if path not in expected:
+            raise ValueError(f"Unexpected file in bundle: {path}")
+        if found[path] != expected[path]:
+            raise ValueError(f"Hash mismatch for {path}: expected {expected[path]}, got {found[path]}")
+    for path in sorted(expected):
+        if path not in found:
+            raise ValueError(f"Missing file declared in manifest: {path}")
 
     logging.info(f"Manifest verified: {len(expected)} files ok.")
     return True
+
 
 def verify_bundle(
     bundle_path: Path,
@@ -149,22 +152,18 @@ def verify_bundle(
         result["error"] = "Both --sig and --cert must be provided for verification."
         return result
         
-    # Extract
-    with tempfile.TemporaryDirectory() as tmp:
-        td = Path(tmp)
-        try:
-            with tarfile.open(bundle_path, "r:gz") as tar:
-                safe_extract(tar, td)
-        except Exception as e:
-            result["error"] = f"Failed to extract bundle: {e}"
-            return result
-            
-        try:
-            verify_manifest(td)
-            result["manifest_verified"] = True
-        except ValueError as e:
-            result["manifest_verified"] = False
-            result["error"] = str(e)
-            return result
+    try:
+        with tarfile.open(bundle_path, "r:gz") as tar:
+            found, manifest = read_bundle(tar)
+        verify_manifest(found, manifest)
+        result["manifest_verified"] = True
+    except ValueError as e:
+        result["error"] = str(e)
+    except Exception as e:
+        result["error"] = f"Failed to extract bundle: {e}"
+
+    # Say so when there was a signature to check and nobody asked for it.
+    if not sig_path and Path(f"{bundle_path}.sig").exists():
+        result["signature_note"] = f"There is a signature next to this bundle that was not checked. Add --sig {bundle_path.name}.sig --cert {bundle_path.name}.crt"
 
     return result

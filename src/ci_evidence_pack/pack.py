@@ -1,3 +1,4 @@
+import fnmatch
 import sys
 import subprocess
 import gzip
@@ -15,6 +16,13 @@ from typing import List, Optional, Dict, Any
 from .util import stable_json_write, run_command, logging, get_source_date_epoch
 from .manifest import generate_manifest
 from .sbom import generate_sbom
+
+# Where each CI system keeps the branch name. They check out a commit rather than a branch, so git itself only says "HEAD".
+BRANCH_VARIABLES = (
+    "GITHUB_HEAD_REF", "GITHUB_REF_NAME", "CI_COMMIT_REF_NAME", "CIRCLE_BRANCH",
+    "SYSTEM_PULLREQUEST_SOURCEBRANCH", "BUILD_SOURCEBRANCHNAME", "CHANGE_BRANCH", "BRANCH_NAME",
+)
+
 
 def collect_git_info(repo_root: Path) -> Optional[Dict[str, str]]:
     """Collects git metadata if available."""
@@ -38,7 +46,11 @@ def collect_git_info(repo_root: Path) -> Optional[Dict[str, str]]:
         return None # Not working
         
     data["sha"] = sid
-    data["branch"] = git(["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
+    if branch == "HEAD":
+        branch = next((os.environ[v] for v in BRANCH_VARIABLES if os.environ.get(v)), "")
+    if branch:
+        data["branch"] = branch
     data["remote_url"] = git(["config", "--get", "remote.origin.url"])
     
     # dirty check
@@ -79,7 +91,26 @@ def normalize_tarinfo(tarinfo):
     tarinfo.uname = ""
     tarinfo.gname = ""
     tarinfo.mtime = get_source_date_epoch()
+    # Only whether a file can be run, not the umask of the machine that built the bundle.
+    tarinfo.mode = 0o755 if tarinfo.isdir() or tarinfo.mode & 0o100 else 0o644
     return tarinfo
+
+
+def skip_own_output(output_dir: Path, bundle_name: str):
+    """
+    For copying a folder that is also where bundles are written. Without it, the
+    second run of `pack --include dist/` packs the first run's bundle.
+    """
+    own = {bundle_name, bundle_name + ".sig", bundle_name + ".crt"}
+
+    def ignore(folder: str, names: List[str]) -> List[str]:
+        here = Path(folder).resolve() == output_dir
+        skipped = [n for n in names if here and (n in own or fnmatch.fnmatch(n, "ci-evidence-pack_*.tar.gz*"))]
+        if skipped:
+            logging.info(f"Leaving out earlier bundles: {', '.join(sorted(skipped))}")
+        return skipped + [n for n in names if n == ".DS_Store"]
+
+    return ignore
 
 def create_bundle(
     repo_root: Path,
@@ -141,11 +172,11 @@ def create_bundle(
             
             if src_path.is_dir():
                 # copytree
-                shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
-                input_log.append({"src": str(clean_rel), "type": "dir"})
+                shutil.copytree(src_path, dest_path, dirs_exist_ok=True, ignore=skip_own_output(output_dir, bundle_name))
+                input_log.append({"src": clean_rel.as_posix(), "type": "dir"})
             else:
                 shutil.copy2(src_path, dest_path)
-                input_log.append({"src": str(clean_rel), "type": "file"})
+                input_log.append({"src": clean_rel.as_posix(), "type": "file"})
                 
         # --- 2. Metadata ---
         metadata_dir = stage_dir / "metadata"
@@ -198,7 +229,7 @@ def create_bundle(
                 pf = collect_pip_freeze()
                 if pf:
                     deps_dir.mkdir(exist_ok=True)
-                    with open(deps_dir / "pip_freeze.txt", "w", encoding="utf-8") as f:
+                    with open(deps_dir / "pip_freeze.txt", "w", encoding="utf-8", newline="\n") as f:
                         f.write(pf)
                         
         # --- 4. SBOM ---
@@ -241,12 +272,11 @@ def create_bundle(
                 with tarfile.open(fileobj=f_gzip, mode="w:") as tar:
                     
                     # Gather all files
-                    all_files = sorted(stage_dir.rglob("*"))
+                    # Sorted by name inside the bundle: Windows sorts paths differently from Linux.
+                    all_files = sorted(stage_dir.rglob("*"), key=lambda p: p.relative_to(stage_dir).as_posix())
                     for p in all_files:
-                        if p.name == ".DS_Store": continue
-                        
                         rel_path = p.relative_to(stage_dir)
-                        tar.add(p, arcname=str(rel_path), filter=normalize_tarinfo, recursive=False)
+                        tar.add(p, arcname=rel_path.as_posix(), filter=normalize_tarinfo, recursive=False)
                         
     # --- 7. Sign ---
     sig_path = None

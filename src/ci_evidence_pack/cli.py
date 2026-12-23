@@ -184,6 +184,8 @@ def verify(
                 raise typer.Exit(code=2)
 
         # Success path
+        if result.get("signature_note") and not json_mode:
+            typer.echo(result["signature_note"], err=True)
         if json_mode:
             print_json(result)
         elif quiet:

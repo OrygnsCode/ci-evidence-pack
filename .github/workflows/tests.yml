@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q
+      - name: Pack
+        run: ci-evidence-pack pack --include src --include README.md --bundle-name ${{ matrix.os }}-${{ matrix.python }}.tar.gz --out packed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packed-${{ matrix.os }}-${{ matrix.python }}
+          path: packed/*.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # A bundle made on one system has to verify on every other one.
+  verify-everywhere:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install .
+      - uses: actions/download-artifact@v4
+        with:
+          path: packed
+          merge-multiple: true
+      - name: Verify all six bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          for bundle in packed/*.tar.gz; do
+            echo -n "$bundle: "
+            ci-evidence-pack verify "$bundle" --quiet
+            count=$((count + 1))
+          done
+          test "$count" -eq 6

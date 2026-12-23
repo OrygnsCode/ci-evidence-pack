@@ -1,8 +1,38 @@
+import datetime
+import json
+import os
+import re
 import shutil
-import sys
 from pathlib import Path
-from typing import Optional
-from .util import run_command, logging
+
+from .util import run_command, logging, get_source_date_epoch, stable_json_write
+
+
+def make_reproducible(path: Path) -> None:
+    """
+    SBOM tools stamp every run with a random serial number, the current time and
+    random internal ids. When SOURCE_DATE_EPOCH is set the caller wants the same
+    input to give the same bytes, so the serial number goes, the time becomes the
+    one they gave, and the ids are numbered in the order they appear.
+    """
+    if "SOURCE_DATE_EPOCH" not in os.environ or not path.exists():
+        return
+    data = json.loads(path.read_text(encoding="utf-8"))
+    seen: dict = {}
+    in_order = json.dumps(data.get("components", [])) + json.dumps(data)
+    for ref in re.findall(r"BomRef\.\d+\.\d+", in_order):
+        seen.setdefault(ref, f"BomRef.{len(seen) + 1}")
+    data = json.loads(re.sub(r"BomRef\.\d+\.\d+", lambda m: seen[m.group()], json.dumps(data)))
+    if isinstance(data.get("dependencies"), list):
+        for entry in data["dependencies"]:
+            if "dependsOn" in entry:
+                entry["dependsOn"].sort()
+        data["dependencies"].sort(key=lambda entry: entry.get("ref", ""))
+    data.pop("serialNumber", None)
+    if isinstance(data.get("metadata"), dict):
+        when = datetime.datetime.fromtimestamp(get_source_date_epoch(), datetime.timezone.utc)
+        data["metadata"]["timestamp"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+    stable_json_write(path, data)
 
 def generate_sbom(output_path: Path, format_preference: str = "auto") -> None:
     """
@@ -56,6 +86,8 @@ def generate_sbom(output_path: Path, format_preference: str = "auto") -> None:
             # Given "prefer CycloneDX if feasible", we stick to CDX format.
             cmd = ["syft", ".", "-o", "cyclonedx-json", "--file", str(output_path)]
             run_command(cmd)
+
+        make_reproducible(output_path)
 
     except Exception as e:
         logging.warning(f"SBOM generation failed: {e}")

@@ -140,6 +140,6 @@ def get_source_date_epoch() -> int:
 
 def stable_json_write(path: Path, data: Any):
     """Writes JSON to file deterministically (sorted keys, indent=2, utf-8, newline)."""
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2, sort_keys=True, ensure_ascii=False)
         f.write("\n")
